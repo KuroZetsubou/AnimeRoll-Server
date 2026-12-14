@@ -1,5 +1,8 @@
 # NAS (x86_64): put AnimeRoll-Server and AnimeRoll-Web side by side, add a .env, then
 #   docker compose up -d --build
+# Or run a released image, no build (also how to update):
+#   ANIMEROLL_IMAGE=ghcr.io/kurozetsubou/animeroll-server:edge in .env, then
+#   docker compose pull && docker compose up -d --no-build
 # Paths come from .env (defaults below). PUID/PGID = the NAS user that owns the files (`id` on the NAS).
 services:
   animeroll:
@@ -9,7 +12,7 @@ services:
       additional_contexts:
         web-src: ${ANIMEROLL_WEB:-../AnimeRoll-Web}
       platforms: ["linux/amd64"]
-    image: animeroll-server:latest
+    image: ${ANIMEROLL_IMAGE:-animeroll-server:latest}
     container_name: animeroll
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"

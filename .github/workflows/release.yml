@@ -1,5 +1,7 @@
 # Push to main  -> Docker image ghcr.io/<owner>/animeroll-server:edge + "nightly" pre-release on GitHub
 # Tag vX.Y.Z    -> Docker image :X.Y.Z, :X.Y and :latest + release "vX.Y.Z" (a tag like v1.2.0-beta.1 is a pre-release)
+# Every release also carries the compiled server (self-contained, web client included) for linux-x64 and
+# linux-arm64, SHA256SUMS and version.json ({"version","commit"}) for update checks.
 # The web client is taken from the AnimeRoll-Web repository: same tag when it exists, otherwise main.
 # While AnimeRoll-Web is private, add a read-only deploy key of it as the WEB_DEPLOY_KEY secret here.
 name: Release
@@ -29,12 +31,13 @@ jobs:
         run: |
           owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           echo "image=ghcr.io/${owner}/animeroll-server" >> "$GITHUB_OUTPUT"
+          base=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             echo "tag=nightly" >> "$GITHUB_OUTPUT"
-            echo "version=nightly-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "version=${base}-nightly.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Web client source
@@ -77,11 +80,36 @@ jobs:
           context: .
           build-contexts: web-src=${{ runner.temp }}/web
           platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.v.outputs.version }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Compiled packages
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          (cd "$RUNNER_TEMP/web" && npm ci && npm run build)
+          mkdir dist
+          for rid in linux-x64 linux-arm64; do
+            name="animeroll-server-$rid"
+            dotnet publish src/AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj -c Release -r "$rid" --self-contained \
+              -p:Version="$VERSION" -p:IncludeSourceRevisionInInformationalVersion=false -o "$RUNNER_TEMP/pkg/$name"
+            cp -r "$RUNNER_TEMP/web/dist" "$RUNNER_TEMP/pkg/$name/wwwroot"
+            cp LICENSE README.md PLUGINS.md "$RUNNER_TEMP/pkg/$name/"
+            tar -czf "dist/$name.tar.gz" -C "$RUNNER_TEMP/pkg" "$name"
+          done
+          printf '{"version":"%s","commit":"%s"}\n' "$VERSION" "$GITHUB_SHA" > dist/version.json
+          (cd dist && sha256sum * > SHA256SUMS)
 
       - name: GitHub release
         env:
@@ -91,12 +119,13 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           if [[ "$TAG" == nightly ]]; then pull="$IMAGE:edge"; else pull="$IMAGE:$VERSION"; fi
-          printf 'Docker image:\n\n```\ndocker pull %s\n```\n' "$pull" > notes.md
+          printf 'Version %s\n\nDocker image:\n\n```\ndocker pull %s\n```\n' "$VERSION" "$pull" > notes.md
+          printf '\nWithout Docker: unpack the archive for your CPU and run `AnimeRoll.Server.Api` from its folder (needs `ffmpeg` and `python3`).\n' >> notes.md
           if [[ "$TAG" == nightly ]]; then
             gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
             printf '\nAutomatic build of `main` at %s. Not a stable release.\n' "${GITHUB_SHA::7}" >> notes.md
-            gh release create nightly --target "$GITHUB_SHA" --prerelease --title "Nightly" --notes-file notes.md
+            gh release create nightly dist/* --target "$GITHUB_SHA" --prerelease --title "Nightly" --notes-file notes.md
           elif ! gh release view "$TAG" >/dev/null 2>&1; then
             pre=(); [[ "$VERSION" == *-* ]] && pre=(--prerelease)
-            gh release create "$TAG" --verify-tag --generate-notes --notes-file notes.md --title "AnimeRoll Server $TAG" "${pre[@]}"
+            gh release create "$TAG" dist/* --verify-tag --generate-notes --notes-file notes.md --title "AnimeRoll Server $TAG" "${pre[@]}"
           fi

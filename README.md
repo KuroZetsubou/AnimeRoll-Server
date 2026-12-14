@@ -62,6 +62,21 @@ Open `https://your-domain`, create the account, then set `AnimeRoll__AllowRegist
 **HTTPS is required for passkeys.** The `proxy/` folder contains a ready-made Caddy + DuckDNS stack with
 Let's Encrypt certificates, and a Cloudflare Tunnel option; see [proxy/README.md](proxy/README.md).
 
+### Releases and updates
+
+GitHub Actions builds every push to `main` (the `nightly` pre-release, image `:edge`) and every `vX.Y.Z` tag
+(a release, image `:X.Y.Z` and `:latest`). To run those images instead of building, add
+`ANIMEROLL_IMAGE=ghcr.io/kurozetsubou/animeroll-server:edge` (or `:latest` once a version is tagged) to `.env`,
+then update with:
+
+```bash
+docker compose pull && docker compose up -d --no-build
+```
+
+Each release also has the compiled server for `linux-x64` and `linux-arm64` (web client included, no .NET
+needed; `ffmpeg` and `python3` required), with `SHA256SUMS` and `version.json`. `GET /health` reports the
+running version.
+
 ### AniList
 
 Create a client at <https://anilist.co/settings/developer> with redirect

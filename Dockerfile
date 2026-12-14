@@ -11,13 +11,14 @@ RUN npm run build
 # ---------- Server ----------
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG TARGETARCH
+ARG VERSION
 WORKDIR /src
 COPY src/AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj AnimeRoll.Server.Api/
 COPY src/AnimeRoll.Plugins.Abstractions/AnimeRoll.Plugins.Abstractions.csproj AnimeRoll.Plugins.Abstractions/
 RUN dotnet restore AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj -a $TARGETARCH
 COPY src/AnimeRoll.Plugins.Abstractions/ AnimeRoll.Plugins.Abstractions/
 COPY src/AnimeRoll.Server.Api/ AnimeRoll.Server.Api/
-RUN dotnet publish AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj -c Release -a $TARGETARCH --no-restore -o /out
+RUN dotnet publish AnimeRoll.Server.Api/AnimeRoll.Server.Api.csproj -c Release -a $TARGETARCH --no-restore ${VERSION:+-p:Version=$VERSION} -o /out
 
 # ---------- Runtime ----------
 FROM mcr.microsoft.com/dotnet/aspnet:10.0

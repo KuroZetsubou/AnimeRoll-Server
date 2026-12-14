@@ -114,7 +114,10 @@ app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/health", () => Results.Ok(new { ok = true }));
+// The version lets an updater compare the running server with the latest GitHub release.
+var version = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(
+    typeof(Program).Assembly)?.InformationalVersion.Split('+')[0];
+app.MapGet("/health", () => Results.Ok(new { ok = true, version }));
 
 // Needed for passkeys in the iOS/tvOS apps (Associated Domains: webcredentials:<domain>).
 app.MapGet("/.well-known/apple-app-site-association", (IOptions<AnimeRollOptions> o) =>
