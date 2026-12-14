@@ -272,19 +272,18 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
             if (codec is "ass" or "ssa")
             {
                 // Own conversion keeps position, colors and styling that ffmpeg's WebVTT writer drops.
-                var assPath = Path.Combine(outDir, $"s{index}.ass");
+                // The original stays, named like the VTT, for libass: MoveNextTo files it next to the episode.
+                var assPath = Path.ChangeExtension(path, ".ass");
                 try
                 {
                     if (await RunAsync(_o.FfmpegPath, ["-y", "-i", file, "-map", $"0:{index}", "-c:s", "ass", assPath], ct) && File.Exists(assPath))
                     {
-                        // Keep the original (named like the VTT) for libass; MoveNextTo files it next to the episode.
-                        File.Copy(assPath, Path.ChangeExtension(path, ".ass"), overwrite: true);
                         await File.WriteAllTextAsync(path, AssSubtitles.ToWebVtt(await File.ReadAllTextAsync(assPath, ct)), ct);
                         done = true;
                     }
+                    else File.Delete(assPath);   // half-written by a failed run: never file it as the original
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning(e, "Conversione ASS non riuscita, uso ffmpeg"); }
-                finally { try { File.Delete(assPath); } catch { /* best effort */ } }
             }
             if (!done) done = await RunAsync(_o.FfmpegPath, ["-y", "-i", file, "-map", $"0:{index}", "-c:s", "webvtt", path], ct);
             if (done && File.Exists(path))
