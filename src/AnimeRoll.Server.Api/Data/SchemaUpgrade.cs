@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AnimeRoll.Server.Api.Data;
 
-/// EnsureCreated() only builds a brand-new database. Columns added later are added here,
+/// EnsureCreated() only builds a brand-new database. Tables and columns added later are added here,
 /// once, to databases created by older versions (e.g. the one already on the server).
 public static class SchemaUpgrade
 {
@@ -20,12 +20,25 @@ public static class SchemaUpgrade
         ("Users", "PasscodeHash", "TEXT NULL"),
     ];
 
+    private static readonly string[] Tables =
+    [
+        "CREATE TABLE IF NOT EXISTS SearchKeywords (Id INTEGER NOT NULL CONSTRAINT PK_SearchKeywords PRIMARY KEY AUTOINCREMENT, "
+            + "SeriesKey TEXT NOT NULL, Source TEXT NOT NULL, Query TEXT NOT NULL, UpdatedAt TEXT NOT NULL)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS IX_SearchKeywords_SeriesKey_Source ON SearchKeywords (SeriesKey, Source)",
+    ];
+
     public static void Apply(AppDb db, string mediaPath)
     {
         var conn = db.Database.GetDbConnection();
         conn.Open();
         try
         {
+            foreach (var sql in Tables)
+            {
+                using var create = conn.CreateCommand();
+                create.CommandText = sql;
+                create.ExecuteNonQuery();
+            }
             foreach (var (table, column, definition) in Columns)
             {
                 using var check = conn.CreateCommand();

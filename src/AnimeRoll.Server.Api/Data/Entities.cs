@@ -113,6 +113,18 @@ public sealed class DownloadJob
     public DateTime? FinishedAt { get; set; }
 }
 
+/// The words last searched on a source to download a series, offered again next time.
+public sealed class SearchKeyword
+{
+    public int Id { get; set; }
+    /// "al:{AniList id}" or "t:{title, lower case}".
+    public required string SeriesKey { get; set; }
+    /// Provider id: each source names shows its own way.
+    public required string Source { get; set; }
+    public required string Query { get; set; }
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class TelegramChannel
 {
     public long Id { get; set; }

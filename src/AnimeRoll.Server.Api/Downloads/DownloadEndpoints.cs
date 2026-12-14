@@ -11,7 +11,8 @@ namespace AnimeRoll.Server.Api.Downloads;
 public sealed record DownloadItem(string SourceRef, double? EpisodeNumber);
 
 /// "Scarica sul server": one request can queue a single episode or a whole season.
-public sealed record DownloadRequest(string Source, string SeriesTitle, int? AniListId, List<DownloadItem> Items);
+/// Query: the words that were searched, remembered for the series.
+public sealed record DownloadRequest(string Source, string SeriesTitle, int? AniListId, List<DownloadItem> Items, string? Query = null);
 
 public sealed record TelegramLoginRequest(string? Code);
 public sealed record PriorityRequest(int Priority);
@@ -32,6 +33,9 @@ public static class DownloadEndpoints
 
         s.MapGet("/{source}/episodes", async (string source, string @ref, ProviderRegistry reg, CancellationToken ct) =>
             reg.Get(source) is { Enabled: true } p ? Results.Ok(await p.EpisodesAsync(@ref, ct)) : Results.NotFound());
+
+        // Words used last time for this series, by source.
+        s.MapGet("/keywords", (string? title, int? aniListId, AppDb db) => SearchKeywords.ForSeriesAsync(db, title, aniListId));
 
         // Watch directly from the source without downloading.
         s.MapGet("/{source}/stream", async (string source, string @ref, ProviderRegistry reg, CancellationToken ct) =>
@@ -61,6 +65,7 @@ public static class DownloadEndpoints
                 SeriesTitle = req.SeriesTitle, AniListId = req.AniListId, EpisodeNumber = i.EpisodeNumber,
             }).ToList();
             db.Downloads.AddRange(jobs);
+            await SearchKeywords.RememberAsync(db, req.Source.ToLowerInvariant(), req.SeriesTitle, req.AniListId, req.Query);
             await db.SaveChangesAsync();
             foreach (var j in jobs) await queue.EnqueueAsync(j.Id);
             return Results.Accepted("/api/downloads", jobs);
