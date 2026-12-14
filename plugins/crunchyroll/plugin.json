@@ -2,7 +2,7 @@
     "type": "script",
     "id": "crunchyroll",
     "name": "Crunchyroll",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "command": [
         "python3",
         "main.py"

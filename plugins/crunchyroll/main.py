@@ -273,6 +273,7 @@ async def episodes(req: dict, slots):
             # alcuni speciali hanno None
             title = e.get("title") or (f"Episodio {num}" if num is not None else "Episodio")
             all_eps.append({
+                "extra": {"season": season.get("title") or f"Stagione {season.get('season_number') or sid}"},
                 "ref": guid,
                 "number": float(num) if num is not None else None,
                 "title": title,
