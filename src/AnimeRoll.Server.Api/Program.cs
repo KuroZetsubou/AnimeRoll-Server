@@ -76,6 +76,7 @@ builder.Services.AddFido2(o =>
 builder.Services.AddSingleton<TokenService>();
 
 builder.Services.AddHttpClient<AniListClient>();
+builder.Services.AddHttpClient<JikanClient>(c => { c.Timeout = TimeSpan.FromSeconds(15); c.DefaultRequestHeaders.UserAgent.ParseAdd("AnimeRoll/1.0"); });
 builder.Services.AddHttpClient<AnimeRoll.Server.Api.Tracking.MalClient>();
 builder.Services.AddScoped<AnimeRoll.Server.Api.Tracking.TrackerService>();
 builder.Services.AddHttpClient<QBittorrentClient>();
@@ -143,6 +144,7 @@ app.MapSubtitleRefresh();
 app.MapMoveEpisodes();
 app.MapEditEpisode();
 app.MapEditSeries();
+app.MapEpisodeTitles();
 app.MapPlugins();
 
 // Web client (AnimeRoll.Client/Web build) is copied to wwwroot in the Docker image.

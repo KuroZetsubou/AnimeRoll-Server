@@ -116,7 +116,6 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
             ep.FilePath = rel; ep.Source = source;
             ep.SizeBytes = new FileInfo(target).Length;
             ep.DurationSeconds = await ProbeDurationAsync(target, ct);
-            ep.Title ??= $"Episodio {number.ToString(CultureInfo.InvariantCulture)}";
             imported.Add(ep);
         }
         series.UpdatedAt = DateTime.UtcNow;

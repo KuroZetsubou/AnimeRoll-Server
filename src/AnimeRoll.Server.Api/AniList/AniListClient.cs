@@ -127,6 +127,13 @@ public sealed class AniListClient(HttpClient http, IOptions<AnimeRollOptions> op
         return m is null ? null : ParseMedia(m);
     }
 
+    /// Episode names of the official streaming links ("Episode 3 - Name"); many titles have none.
+    public async Task<List<string>> StreamingEpisodeTitlesAsync(int id, CancellationToken ct)
+    {
+        var data = await QueryAsync("query($id:Int){ Media(id:$id, type:ANIME){ streamingEpisodes { title } } }", new { id }, null, ct);
+        return data["Media"]?["streamingEpisodes"]?.AsArray().Select(e => e?["title"]?.ToString()).OfType<string>().ToList() ?? [];
+    }
+
     /// The viewer's list entries by status (CURRENT, PLANNING, COMPLETED, PAUSED, DROPPED, REPEATING).
     public async Task<List<AniListEntry>> ListAsync(string token, int userId, string status, CancellationToken ct)
     {

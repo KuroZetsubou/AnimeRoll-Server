@@ -15,7 +15,7 @@ public sealed record SeriesDto(int Id, int? AniListId, string Title, string? Tit
     string? BannerUrl, int? TotalEpisodes, string? Genres, int? Year, int EpisodeCount, DateTime UpdatedAt);
 
 public sealed record EpisodeDto(int Id, int SeriesId, double Number, string? Title, long SizeBytes, double? DurationSeconds,
-    string Source, double? PositionSeconds, bool Completed, bool IsExtra = false);
+    string Source, double? PositionSeconds, bool Completed, bool IsExtra = false, string? TitleSource = null);
 
 public sealed record ContinueWatchingDto(SeriesDto Series, EpisodeDto Episode);
 
@@ -42,7 +42,7 @@ public static class LibraryEndpoints
         new(s.Id, s.AniListId, s.Title, s.TitleRomaji, s.Description, s.PosterUrl, s.BannerUrl, s.TotalEpisodes, s.Genres, s.Year, count, s.UpdatedAt);
 
     private static EpisodeDto ToDto(Episode e, WatchProgress? p) =>
-        new(e.Id, e.SeriesId, e.Number, e.Title, e.SizeBytes, e.DurationSeconds, e.Source, p?.PositionSeconds, p?.Completed ?? false, e.IsExtra);
+        new(e.Id, e.SeriesId, e.Number, e.Title, e.SizeBytes, e.DurationSeconds, e.Source, p?.PositionSeconds, p?.Completed ?? false, e.IsExtra, e.TitleSource);
 
     public static void MapLibrary(this IEndpointRouteBuilder app)
     {

@@ -67,7 +67,10 @@ public sealed class Episode
     public double Number { get; set; }
     /// Bonus content ("EX1"): never counted for AniList progress.
     public bool IsExtra { get; set; }
+    /// Name of the episode; null = the apps show "Episode N" from the current number.
     public string? Title { get; set; }
+    /// Where the name comes from: "custom", "anilist", "mal" or "crunchyroll"; null when there is no name.
+    public string? TitleSource { get; set; }
     /// Path relative to MediaPath.
     public required string FilePath { get; set; }
     public long SizeBytes { get; set; }

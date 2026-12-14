@@ -57,6 +57,8 @@ public static class MoveEpisodes
                     File.Move(oldPath, newPath);
                     SubtitleFiles.MoveEpisode(oldPath, newPath);
                 }
+                // A name looked up online belongs to the old series; one typed by hand stays.
+                if (ep.SeriesId != target.Id && ep.TitleSource != "custom") { ep.Title = null; ep.TitleSource = null; }
                 ep.SeriesId = target.Id;
                 ep.Series = target;
                 ep.Number = number;

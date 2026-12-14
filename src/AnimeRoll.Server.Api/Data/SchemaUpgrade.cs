@@ -11,6 +11,7 @@ public static class SchemaUpgrade
     [
         ("Downloads", "Priority", "INTEGER NOT NULL DEFAULT 0"),
         ("Episodes", "IsExtra", "INTEGER NOT NULL DEFAULT 0"),
+        ("Episodes", "TitleSource", "TEXT NULL"),
         ("Users", "MalAccessToken", "TEXT NULL"),
         ("Users", "MalRefreshToken", "TEXT NULL"),
         ("Users", "MalExpiresAt", "TEXT NULL"),
@@ -48,6 +49,10 @@ public static class SchemaUpgrade
                 alter.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition}";
                 alter.ExecuteNonQuery();
             }
+            // Older versions stored the generic "Episodio 12" as a title, which went stale when the number changed.
+            using var clean = conn.CreateCommand();
+            clean.CommandText = "UPDATE Episodes SET Title = NULL WHERE TitleSource IS NULL AND Title GLOB 'Episodio [0-9]*'";
+            clean.ExecuteNonQuery();
         }
         finally { conn.Close(); }
 

@@ -9,7 +9,8 @@ namespace AnimeRoll.Server.Api.Library;
 
 /// <param name="Number">New episode number (null keeps it).</param>
 /// <param name="IsExtra">Bonus content ("EX1"): shown apart and never counted for AniList (null keeps it).</param>
-public sealed record EditEpisodeRequest(double? Number, bool? IsExtra);
+/// <param name="Title">Name typed by hand; empty removes the name, so the apps show "Episode N" again (null keeps it).</param>
+public sealed record EditEpisodeRequest(double? Number, bool? IsExtra, string? Title = null);
 
 /// Fixes the number of one episode by hand, or flags it as an extra. The file and its subtitles follow the new name.
 public static class EditEpisode
@@ -28,7 +29,24 @@ public static class EditEpisode
             var number = req.Number ?? ep.Number;
             var extra = req.IsExtra ?? ep.IsExtra;
             if (number < 0) return Results.BadRequest(new { error = "Il numero non può essere negativo." });
-            if (Math.Abs(number - ep.Number) < 0.001 && extra == ep.IsExtra) return Results.Ok(new { ep.Number, ep.IsExtra });
+            var title = req.Title?.Trim();
+            if (title is { Length: > 300 }) return Results.BadRequest(new { error = "Il nome è troppo lungo." });
+            var rename = title != null && title != (ep.Title ?? "");
+            void Rename()
+            {
+                ep.Title = title!.Length == 0 ? null : title;
+                ep.TitleSource = title.Length == 0 ? null : "custom";
+            }
+            if (Math.Abs(number - ep.Number) < 0.001 && extra == ep.IsExtra)
+            {
+                if (rename)
+                {
+                    Rename();
+                    ep.Series!.UpdatedAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync(ct);
+                }
+                return Results.Ok(new { ep.Number, ep.IsExtra, ep.Title });
+            }
 
             var siblings = await db.Episodes.Where(e => e.SeriesId == ep.SeriesId && e.Id != id).Select(e => new { e.Number, e.IsExtra }).ToListAsync(ct);
             if (siblings.Any(s => s.IsExtra == extra && Math.Abs(s.Number - number) < 0.001))
@@ -45,9 +63,10 @@ public static class EditEpisode
             }
             ep.Number = number;
             ep.IsExtra = extra;
+            if (rename) Rename();
             ep.Series.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
-            return Results.Ok(new { ep.Number, ep.IsExtra });
+            return Results.Ok(new { ep.Number, ep.IsExtra, ep.Title });
         });
     }
 }
