@@ -82,11 +82,21 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
         Directory.CreateDirectory(folder);
         var imported = new List<Episode>();
 
+        double NumberOf(string file) =>
+            files.Count == 1 && episodeNumber != null ? episodeNumber.Value : GuessEpisodeNumber(file) ?? episodeNumber ?? 0;
+        // Two files with the same number (e.g. two seasons in one pack) would overwrite each other, and the
+        // originals are deleted as they are imported: refuse before touching anything.
+        var clashes = files.GroupBy(NumberOf).Where(g => g.Count() > 1).Select(g => g.Key).Order().ToList();
+        if (clashes.Count > 0)
+            throw new InvalidOperationException("Più file hanno lo stesso numero di episodio ("
+                + string.Join(", ", clashes.Take(5).Select(n => n.ToString("0.##", CultureInfo.InvariantCulture)))
+                + (clashes.Count > 5 ? "…" : "") + "): forse il pacchetto contiene più stagioni. Importale una alla volta; nessun file è stato toccato.");
+
         foreach (var file in files)
         {
             // Converting writes a second copy next to the original, then the file moves into the library.
             AnimeRoll.Server.Api.Infrastructure.DiskSpace.EnsureRoom(new FileInfo(file).Length, Path.GetDirectoryName(file)!, _o.MediaPath);
-            var number = files.Count == 1 && episodeNumber != null ? episodeNumber.Value : GuessEpisodeNumber(file) ?? episodeNumber ?? 0;
+            var number = NumberOf(file);
             // Subtitles first, from the original file: WebVTT keeps overlapping lines (dialogue + signs)
             // that mov_text inside an MP4 can't, and the apps render them in sync themselves.
             var subsDir = Path.Combine(Path.GetDirectoryName(file)!, "subs-" + Guid.NewGuid().ToString("N"));

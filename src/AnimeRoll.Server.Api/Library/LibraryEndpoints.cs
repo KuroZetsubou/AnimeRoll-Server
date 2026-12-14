@@ -247,7 +247,8 @@ public static class LibraryEndpoints
                 var files = Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
                     .Where(f => new[] { ".mkv", ".mp4", ".m4v", ".avi", ".webm" }.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
                 if (files.Count == 0) continue;
-                imported += (await pipeline.ImportAsync(files, title, alId, null, "local", ct)).Count;
+                try { imported += (await pipeline.ImportAsync(files, title, alId, null, "local", ct)).Count; }
+                catch (InvalidOperationException e) { return Results.UnprocessableEntity(new { error = $"{name}: {e.Message}" }); }
                 if (!Directory.EnumerateFileSystemEntries(dir, "*", SearchOption.AllDirectories).Any(File.Exists)) Directory.Delete(dir, true);
             }
             return Results.Ok(new { imported });
