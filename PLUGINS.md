@@ -1,7 +1,7 @@
 # Plugin di AnimeRoll
 
 Un plugin aggiunge una **fonte** ad AnimeRoll senza modificare il server. Nelle app compare accanto alle
-fonti incluse (Telegram): ricerca, lista episodi, streaming diretto e “Scarica sul NAS”, in base a
+fonti incluse (Telegram): ricerca, lista episodi, streaming diretto e “Scarica sul server”, in base a
 cosa implementi. Al resto pensa AnimeRoll: coda dei download, avanzamento nelle app, conversione in MP4,
 spostamento in libreria e collegamento ad AniList.
 
@@ -12,7 +12,7 @@ Ci sono due tipi di plugin:
 | **.NET** (C#) | Logica complessa, librerie NuGet, prestazioni | `plugins-sdk/Template` (scheletro), `InternetArchive` |
 | **Script** (qualsiasi linguaggio) | Python, Node, bash, binari già esistenti | `plugins-sdk/direct-url` |
 
-## Installazione sul NAS
+## Installazione sul server
 
 ```
 /volume1/docker/animeroll/plugins/
@@ -51,7 +51,7 @@ AnimeRoll__Plugins__Settings__<id-plugin>__<chiave>=valore
 
 | Capacità | Metodo .NET | Azione script | Nelle app |
 |---|---|---|---|
-| *(sempre)* download | `DownloadAsync` | `download` | “Scarica sul NAS” |
+| *(sempre)* download | `DownloadAsync` | `download` | “Scarica sul server” |
 | `Search` | `SearchAsync` | `search` | campo di ricerca |
 | `Episodes` | `GetEpisodesAsync` | `episodes` | lista episodi con selezione multipla |
 | `Stream` | `ResolveStreamUrlAsync` | `stream` | “Guarda ora” senza scaricare |
@@ -151,7 +151,7 @@ emetti un `error` per segnare la fonte come non disponibile. `search`, `episodes
 ## Regole valide per tutti
 
 - **Dove scrivere**: i file scaricati vanno solo in `outputDirectory`. Percorsi fuori da quella cartella
-  vengono rifiutati, così un plugin non può importare file arbitrari dal NAS.
+  vengono rifiutati, così un plugin non può importare file arbitrari dal server.
 - **Formati**: va bene qualsiasi formato letto da ffmpeg. MKV e AVI vengono convertiti in MP4 copiando i
   flussi; H.264 a 10 bit viene ricodificato perché i dispositivi Apple non lo riproducono.
 - **AniList**: se conosci l'ID, restituiscilo (`aniListId`) e la libreria si collega da sola; altrimenti
