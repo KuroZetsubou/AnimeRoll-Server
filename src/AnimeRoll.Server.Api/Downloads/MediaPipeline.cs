@@ -74,63 +74,102 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
         return await db.Series.FirstOrDefaultAsync(s => s.Title.ToLower() == t, ct);
     }
 
-    public async Task<List<Episode>> ImportAsync(IReadOnlyList<string> files, string seriesTitle, int? aniListId,
-        double? episodeNumber, string source, CancellationToken ct)
+    public Task<List<Episode>> ImportAsync(IReadOnlyList<string> files, string seriesTitle, int? aniListId,
+        double? episodeNumber, string source, CancellationToken ct) =>
+        ImportAsync(ImportCheckpoint.For(files, episodeNumber), null, seriesTitle, aniListId, source, ct);
+
+    /// Imports one file at a time: each episode is registered as soon as it is in the library, and the checkpoint
+    /// records it, so an interrupted job carries on from the file it was working on.
+    /// <param name="workDir">The job folder holding the checkpoint; null for uploads and the inbox.</param>
+    public async Task<List<Episode>> ImportAsync(ImportCheckpoint plan, string? workDir, string seriesTitle, int? aniListId,
+        string source, CancellationToken ct)
     {
-        var series = await EnsureSeriesAsync(seriesTitle, aniListId, ct);
-        var folder = Path.Combine(_o.MediaPath, Safe(series.Title));
-        Directory.CreateDirectory(folder);
+        plan.EnsureDistinctNumbers();
         var imported = new List<Episode>();
 
-        double NumberOf(string file) =>
-            files.Count == 1 && episodeNumber != null ? episodeNumber.Value : GuessEpisodeNumber(file) ?? episodeNumber ?? 0;
-        // Two files with the same number (e.g. two seasons in one pack) would overwrite each other, and the
-        // originals are deleted as they are imported: refuse before touching anything.
-        var clashes = files.GroupBy(NumberOf).Where(g => g.Count() > 1).Select(g => g.Key).Order().ToList();
-        if (clashes.Count > 0)
-            throw new InvalidOperationException("Più file hanno lo stesso numero di episodio ("
-                + string.Join(", ", clashes.Take(5).Select(n => n.ToString("0.##", CultureInfo.InvariantCulture)))
-                + (clashes.Count > 5 ? "…" : "") + "): forse il pacchetto contiene più stagioni. Importale una alla volta; nessun file è stato toccato.");
-
-        foreach (var file in files)
+        for (var i = 0; i < plan.Files.Count; i++)
         {
-            // Converting writes a second copy next to the original, then the file moves into the library.
-            AnimeRoll.Server.Api.Infrastructure.DiskSpace.EnsureRoom(new FileInfo(file).Length, Path.GetDirectoryName(file)!, _o.MediaPath);
-            var number = NumberOf(file);
-            // Subtitles first, from the original file: WebVTT keeps overlapping lines (dialogue + signs)
-            // that mov_text inside an MP4 can't, and the apps render them in sync themselves.
-            var subsDir = Path.Combine(Path.GetDirectoryName(file)!, "subs-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(subsDir);
-            List<(SubtitleTrack Track, string TempPath)> subs;
-            string mp4;
+            var item = plan.Files[i];
+            // A job can run for hours: series and episodes are read again, the apps may have changed them.
+            foreach (var entry in db.ChangeTracker.Entries().Where(e => e.Entity is Series or Episode).ToList())
+                entry.State = EntityState.Detached;
+
+            if (item.Done)
+            {
+                if (workDir != null && File.Exists(item.Source)) File.Delete(item.Source);
+                if (item.EpisodeId is { } id && await db.Episodes.FindAsync([id], ct) is { } old) imported.Add(old);
+                continue;
+            }
+
+            var series = plan.SeriesId is { } sid ? await db.Series.FindAsync([sid], ct) : null;
+            series ??= await EnsureSeriesAsync(seriesTitle, aniListId, ct);
+            plan.SeriesId = series.Id;
+
+            var subsDir = Path.Combine(workDir ?? Path.GetDirectoryName(item.Source)!,
+                "subs-" + (workDir != null ? i.ToString() : Guid.NewGuid().ToString("N")));
+            List<(SubtitleTrack Track, string TempPath)>? subs = null;
             try
             {
-                subs = await ExtractSubtitlesAsync(file, subsDir, ct);
-                mp4 = await EnsureMp4Async(file, ct);
-            }
-            catch
-            {
-                Directory.Delete(subsDir, true);   // rejected or failed file: leave nothing behind
-                throw;
-            }
-            var target = Path.Combine(folder, $"{Safe(series.Title)} - E{number.ToString("00.##", CultureInfo.InvariantCulture)}.mp4");
-            if (File.Exists(target)) File.Delete(target);
-            File.Move(mp4, target);
-            if (mp4 != file && File.Exists(file)) File.Delete(file);
-            SubtitleFiles.MoveNextTo(target, subs);
-            Directory.Delete(subsDir, true);
+                if (item.Target != null && !File.Exists(item.Converted) && !File.Exists(Path.Combine(_o.MediaPath, item.Target)))
+                    item.Target = item.Converted = null;   // nothing left to resume from
+                if (item.Target == null)
+                {
+                    // Converting writes a second copy next to the original, then the file moves into the library.
+                    AnimeRoll.Server.Api.Infrastructure.DiskSpace.EnsureRoom(new FileInfo(item.Source).Length,
+                        Path.GetDirectoryName(item.Source)!, _o.MediaPath);
+                    // Subtitles first, from the original file: WebVTT keeps overlapping lines (dialogue + signs)
+                    // that mov_text inside an MP4 can't, and the apps render them in sync themselves.
+                    try
+                    {
+                        subs = await ExtractToAsync(item.Source, subsDir, ct);
+                        item.Converted = await EnsureMp4Async(item.Source, ct);
+                    }
+                    catch (InvalidOperationException) when (workDir != null)
+                    {
+                        File.Delete(item.Source);   // rejected download: "Riprova" fetches it again
+                        throw;
+                    }
+                    var name = $"{Safe(series.Title)} - E{item.Number.ToString("00.##", CultureInfo.InvariantCulture)}.mp4";
+                    item.Target = Path.GetRelativePath(_o.MediaPath, Path.Combine(_o.MediaPath, Safe(series.Title), name));
+                    if (workDir != null) plan.Save(workDir);
+                }
+                // Interrupted after the move: the subtitles come from the original again, which is still there.
+                else if (item.Converted != item.Source && File.Exists(item.Source))
+                    subs = await ExtractToAsync(item.Source, subsDir, ct);
 
-            var rel = Path.GetRelativePath(_o.MediaPath, target);
-            var ep = await db.Episodes.FirstOrDefaultAsync(e => e.SeriesId == series.Id && !e.IsExtra && e.Number == number, ct);
-            if (ep == null) { ep = new Episode { SeriesId = series.Id, FilePath = rel, Source = source, Number = number }; db.Episodes.Add(ep); }
-            ep.FilePath = rel; ep.Source = source;
-            ep.SizeBytes = new FileInfo(target).Length;
-            ep.DurationSeconds = await ProbeDurationAsync(target, ct);
-            imported.Add(ep);
+                var target = Path.Combine(_o.MediaPath, item.Target);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (File.Exists(item.Converted)) File.Move(item.Converted, target, overwrite: true);
+                if (subs != null) SubtitleFiles.MoveNextTo(target, subs);
+                else if (item.Converted == item.Source) SubtitleFiles.MoveNextTo(target, []);
+
+                // The file is in the library from here on: registering it is not interrupted.
+                var ep = await db.Episodes.FirstOrDefaultAsync(e => e.SeriesId == series.Id && !e.IsExtra && e.Number == item.Number, CancellationToken.None);
+                if (ep == null) { ep = new Episode { SeriesId = series.Id, FilePath = item.Target, Source = source, Number = item.Number }; db.Episodes.Add(ep); }
+                ep.FilePath = item.Target; ep.Source = source;
+                ep.SizeBytes = new FileInfo(target).Length;
+                ep.DurationSeconds = await ProbeDurationAsync(target, CancellationToken.None);
+                series.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(CancellationToken.None);
+                imported.Add(ep);
+
+                item.Done = true; item.EpisodeId = ep.Id;
+                if (workDir != null) plan.Save(workDir);
+                if (item.Converted != item.Source && File.Exists(item.Source)) File.Delete(item.Source);
+            }
+            finally
+            {
+                if (Directory.Exists(subsDir)) Directory.Delete(subsDir, true);
+            }
         }
-        series.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(ct);
         return imported;
+    }
+
+    private async Task<List<(SubtitleTrack Track, string TempPath)>> ExtractToAsync(string file, string dir, CancellationToken ct)
+    {
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        return await ExtractSubtitlesAsync(file, dir, ct);
     }
 
     /// MKV/AVI → MP4 copying streams (fast). Falls back to AAC audio when the codec isn't MP4-compatible.
@@ -420,11 +459,15 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
         try
         {
             using var p = Process.Start(psi)!;
-            var output = await p.StandardOutput.ReadToEndAsync(ct);
-            await p.WaitForExitAsync(ct);
-            return output.Trim();
+            try
+            {
+                var output = await p.StandardOutput.ReadToEndAsync(ct);
+                await p.WaitForExitAsync(ct);
+                return output.Trim();
+            }
+            catch (OperationCanceledException) { await KillAsync(p); throw; }
         }
-        catch { return null; }
+        catch (Exception e) when (e is not OperationCanceledException) { return null; }
     }
 
     private async Task<bool> RunAsync(string exe, string[] args, CancellationToken ct)
@@ -433,10 +476,21 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
         var err = p.StandardError.ReadToEndAsync(ct);
-        await p.StandardOutput.ReadToEndAsync(ct);
-        await p.WaitForExitAsync(ct);
+        try
+        {
+            await p.StandardOutput.ReadToEndAsync(ct);
+            await p.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException) { await KillAsync(p); throw; }
         if (p.ExitCode != 0) log.LogWarning("ffmpeg fallito: {Err}", (await err)[^Math.Min(500, (await err).Length)..]);
         return p.ExitCode == 0;
+    }
+
+    /// Cancelling the wait doesn't stop the program: without this a paused or cancelled job leaves ffmpeg running.
+    private static async Task KillAsync(Process p)
+    {
+        try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* already gone */ }
+        await p.WaitForExitAsync(CancellationToken.None);
     }
 
     public static string Safe(string name) =>

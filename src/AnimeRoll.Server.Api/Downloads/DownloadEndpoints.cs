@@ -98,8 +98,7 @@ public static class DownloadEndpoints
             {
                 job.Status = DownloadStatus.Cancelled; job.Message = "Annullato"; job.FinishedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync();
-                var workDir = Path.Combine(o.Value.DataPath, "work", id.ToString("N"));   // partial files of a paused job
-                if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+                DownloadWorker.DeleteWorkDir(o.Value, id);   // partial files of a paused job
             }
             return Results.Accepted();
         });
@@ -197,10 +196,12 @@ public static class DownloadEndpoints
             return Results.Accepted();
         });
 
-        d.MapDelete("/finished", async (AppDb db) =>
+        d.MapDelete("/finished", async (AppDb db, IOptions<AnimeRollOptions> o) =>
         {
-            await db.Downloads.Where(j => j.Status == DownloadStatus.Completed || j.Status == DownloadStatus.Failed || j.Status == DownloadStatus.Cancelled)
-                .ExecuteDeleteAsync();
+            var finished = db.Downloads.Where(j => j.Status == DownloadStatus.Completed || j.Status == DownloadStatus.Failed || j.Status == DownloadStatus.Cancelled);
+            var failed = await finished.Where(j => j.Status == DownloadStatus.Failed).Select(j => j.Id).ToListAsync();
+            await finished.ExecuteDeleteAsync();
+            foreach (var id in failed) DownloadWorker.DeleteWorkDir(o.Value, id);
             return Results.NoContent();
         });
 

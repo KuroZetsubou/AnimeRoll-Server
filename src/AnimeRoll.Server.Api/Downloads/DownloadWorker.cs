@@ -55,6 +55,7 @@ public sealed class DownloadWorker(DownloadQueue queue, IServiceScopeFactory sco
     QueueSettingsStore settings, ILogger<DownloadWorker> log) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, Task> _tasks = new();
+    private static readonly TimeSpan KeepFailed = TimeSpan.FromDays(7);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -66,11 +67,22 @@ public sealed class DownloadWorker(DownloadQueue queue, IServiceScopeFactory sco
                 .ExecuteUpdateAsync(u => u.SetProperty(d => d.Status, DownloadStatus.Queued), stoppingToken);
         }
 
+        var nextCleanup = DateTime.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                if (DateTime.UtcNow >= nextCleanup)
+                {
+                    nextCleanup = DateTime.UtcNow.AddHours(1);
+                    await CleanWorkDirsAsync(stoppingToken);
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning(e, "Pulizia cartelle di lavoro"); }
             try { await FillSlotsAsync(stoppingToken); }
             catch (Exception e) when (e is not OperationCanceledException) { log.LogError(e, "Scheduler download"); }
-            await queue.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken);
+            try { await queue.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken); }
+            catch (OperationCanceledException) { break; }   // shutting down: still wait for the jobs below
         }
         // Shutdown: running jobs see the cancelled token and keep their status, so they resume on restart.
         await Task.WhenAny(Task.WhenAll(_tasks.Values), Task.Delay(TimeSpan.FromSeconds(10)));
@@ -116,8 +128,8 @@ public sealed class DownloadWorker(DownloadQueue queue, IServiceScopeFactory sco
         var job = await db.Downloads.FindAsync([id], CancellationToken.None);
         if (job is null || job.Status != DownloadStatus.Queued) return;
 
-        // Kept on pause so a resumed download continues from the partial file.
-        var workDir = Path.Combine(options.Value.DataPath, "work", id.ToString("N"));
+        // Kept on pause and restart, so the job continues from what it has already done.
+        var workDir = WorkDir(options.Value, id);
         Directory.CreateDirectory(workDir);
         try
         {
@@ -143,41 +155,19 @@ public sealed class DownloadWorker(DownloadQueue queue, IServiceScopeFactory sco
             }
             else
             {
-                var provider = scope.ServiceProvider.GetRequiredService<ProviderRegistry>().Get(job.Source)
-                               ?? throw new InvalidOperationException($"Fonte sconosciuta: {job.Source}");
-                job.Status = DownloadStatus.Running; job.Message = job.Progress > 0 ? "Ripresa…" : "Avvio…";
-                await db.SaveChangesAsync(ct);
-
-                // Providers may report from several tasks at once (or fire-and-forget): the DbContext is not
-                // thread-safe, so only one save runs at a time and a report that finds it busy just skips saving.
-                var saveGate = new SemaphoreSlim(1, 1);
-                var lastSave = DateTime.MinValue;
-                var context = new DownloadContext(job, workDir, async (p, msg) =>
-                {
-                    job.Progress = Math.Clamp(double.IsFinite(p) ? p : 0, 0, 1);
-                    job.Message = msg;
-                    if (DateTime.UtcNow - lastSave < TimeSpan.FromSeconds(2) || !saveGate.Wait(0)) return;
-                    try
-                    {
-                        lastSave = DateTime.UtcNow;
-                        await db.SaveChangesAsync(CancellationToken.None);
-                    }
-                    finally { saveGate.Release(); }
-                });
-
-                IReadOnlyList<string> files;
-                try { files = await provider.DownloadAsync(context, ct); }
-                finally { await saveGate.WaitAsync(CancellationToken.None); } // late reports stop saving from here on
-                if (files.Count == 0) throw new InvalidOperationException("Nessun file video prodotto.");
+                // A job interrupted after its download goes straight to the import, from where it stopped.
+                var plan = ImportCheckpoint.Load(workDir);
+                if (plan?.CanResume(options.Value.MediaPath) != true)
+                    plan = await DownloadAsync(scope.ServiceProvider, db, job, workDir, plan, ct);
 
                 job.Status = DownloadStatus.PostProcessing; job.Message = "Conversione e importazione…";
                 await db.SaveChangesAsync(ct);
                 var pipeline = scope.ServiceProvider.GetRequiredService<MediaPipeline>();
-                var episodes = await pipeline.ImportAsync(files, job.SeriesTitle, job.AniListId, job.EpisodeNumber, job.Source, ct);
+                var episodes = await pipeline.ImportAsync(plan, workDir, job.SeriesTitle, job.AniListId, job.Source, ct);
 
                 job.Status = DownloadStatus.Completed; job.Progress = 1;
                 job.EpisodeId = episodes.FirstOrDefault()?.Id;
-                job.Message = episodes.Count == 1 ? "Completato" : $"Importati {episodes.Count} episodi";
+                job.Message = plan.Files.Count == 1 ? "Completato" : $"Importati {plan.Files.Count} episodi";
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -203,6 +193,67 @@ public sealed class DownloadWorker(DownloadQueue queue, IServiceScopeFactory sco
 
         job.FinishedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(CancellationToken.None);
-        try { Directory.Delete(workDir, true); } catch { /* best effort */ }
+        // A failed job keeps its folder: "Riprova" carries on from what was already done.
+        if (job.Status != DownloadStatus.Failed) DeleteWorkDir(options.Value, id);
+    }
+
+    private async Task<ImportCheckpoint> DownloadAsync(IServiceProvider services, AppDb db, DownloadJob job, string workDir,
+        ImportCheckpoint? previous, CancellationToken ct)
+    {
+        var provider = services.GetRequiredService<ProviderRegistry>().Get(job.Source)
+                       ?? throw new InvalidOperationException($"Fonte sconosciuta: {job.Source}");
+        job.Status = DownloadStatus.Running; job.Message = job.Progress > 0 ? "Ripresa…" : "Avvio…";
+        await db.SaveChangesAsync(ct);
+
+        // Providers may report from several tasks at once (or fire-and-forget): the DbContext is not
+        // thread-safe, so only one save runs at a time and a report that finds it busy just skips saving.
+        var saveGate = new SemaphoreSlim(1, 1);
+        var lastSave = DateTime.MinValue;
+        var context = new DownloadContext(job, workDir, async (p, msg) =>
+        {
+            job.Progress = Math.Clamp(double.IsFinite(p) ? p : 0, 0, 1);
+            job.Message = msg;
+            if (DateTime.UtcNow - lastSave < TimeSpan.FromSeconds(2) || !saveGate.Wait(0)) return;
+            try
+            {
+                lastSave = DateTime.UtcNow;
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+            finally { saveGate.Release(); }
+        });
+
+        IReadOnlyList<string> files;
+        try { files = await provider.DownloadAsync(context, ct); }
+        finally { await saveGate.WaitAsync(CancellationToken.None); } // late reports stop saving from here on
+        if (files.Count == 0) throw new InvalidOperationException("Nessun file video prodotto.");
+
+        var plan = ImportCheckpoint.For(files, job.EpisodeNumber, previous);
+        plan.Save(workDir);
+        return plan;
+    }
+
+    public static string WorkDir(AnimeRollOptions o, Guid id) => Path.Combine(o.DataPath, "work", id.ToString("N"));
+
+    public static void DeleteWorkDir(AnimeRollOptions o, Guid id)
+    {
+        try { if (Directory.Exists(WorkDir(o, id))) Directory.Delete(WorkDir(o, id), true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* best effort */ }
+    }
+
+    /// Job folders are kept after a failure: they go after a week, or when the job itself no longer exists.
+    private async Task CleanWorkDirsAsync(CancellationToken ct)
+    {
+        var root = Path.Combine(options.Value.DataPath, "work");
+        if (!Directory.Exists(root)) return;
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDb>();
+        foreach (var dir in Directory.GetDirectories(root))
+        {
+            // Only job folders: uploads and subtitle extraction use other names.
+            if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out var id)) continue;
+            var job = await db.Downloads.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id, ct);
+            if (job is null || (job.Status == DownloadStatus.Failed && job.FinishedAt < DateTime.UtcNow - KeepFailed))
+                DeleteWorkDir(options.Value, id);
+        }
     }
 }
