@@ -35,10 +35,21 @@ public static class AuthEndpoints
     {
         var g = app.MapGroup("/api/auth").WithTags("Auth");
 
-        g.MapGet("/status", async (AppDb db, IOptions<AnimeRollOptions> o) => new
+        g.MapGet("/status", async (HttpContext ctx, AppDb db, IOptions<AnimeRollOptions> o) =>
         {
-            needsSetup = !await db.Users.AnyAsync(),
-            registrationOpen = o.Value.AllowRegistration,
+            // Passkeys only work when the address the app used is one the relying party accepts.
+            var pk = o.Value.Passkey;
+            var host = ctx.Request.Host.Host;
+            var origin = $"{ctx.Request.Scheme}://{ctx.Request.Host}";
+            var domainOk = host.Equals(pk.ServerDomain, StringComparison.OrdinalIgnoreCase)
+                           || host.EndsWith("." + pk.ServerDomain, StringComparison.OrdinalIgnoreCase);
+            return new
+            {
+                needsSetup = !await db.Users.AnyAsync(),
+                registrationOpen = o.Value.AllowRegistration,
+                passkeys = domainOk && pk.Origins.Any(x => x.TrimEnd('/').Equals(origin, StringComparison.OrdinalIgnoreCase)),
+                readOnly = false,
+            };
         });
 
         g.MapPost("/register", async (PasswordLoginRequest req, AppDb db, TokenService tokens, IOptions<AnimeRollOptions> o) =>
