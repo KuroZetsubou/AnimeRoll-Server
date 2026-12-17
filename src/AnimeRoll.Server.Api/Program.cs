@@ -8,6 +8,7 @@ using AnimeRoll.Server.Api.Options;
 using AnimeRoll.Server.Api.Plugins;
 using AnimeRoll.Server.Api.Providers;
 using AnimeRoll.Server.Api.Tracking;
+using AnimeRoll.Server.Api.Updates;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
@@ -80,6 +81,7 @@ builder.Services.AddHttpClient<JikanClient>(c => { c.Timeout = TimeSpan.FromSeco
 builder.Services.AddHttpClient<AnimeRoll.Server.Api.Tracking.MalClient>();
 builder.Services.AddScoped<AnimeRoll.Server.Api.Tracking.TrackerService>();
 builder.Services.AddHttpClient<QBittorrentClient>();
+builder.Services.AddHttpClient<UpdateChecker>(c => { c.Timeout = TimeSpan.FromSeconds(10); c.DefaultRequestHeaders.UserAgent.ParseAdd("AnimeRoll-Server"); });
 builder.Services.AddHttpClient("plugins", c => { c.Timeout = Timeout.InfiniteTimeSpan; c.DefaultRequestHeaders.UserAgent.ParseAdd("AnimeRoll-Plugin/1.0"); });
 builder.Services.AddSingleton<TelegramService>();
 builder.Services.AddSingleton<TelegramProvider>();
@@ -114,7 +116,7 @@ app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
 
-// The version lets an updater compare the running server with the latest GitHub release.
+// The version is compared with the latest GitHub release (Updates/UpdateCheck.cs).
 var version = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(
     typeof(Program).Assembly)?.InformationalVersion.Split('+')[0];
 app.MapGet("/health", () => Results.Ok(new { ok = true, version }));
@@ -149,6 +151,7 @@ app.MapEditEpisode();
 app.MapEditSeries();
 app.MapEpisodeTitles();
 app.MapPlugins();
+app.MapUpdates(version);
 
 // Web client (AnimeRoll.Client/Web build) is copied to wwwroot in the Docker image.
 app.UseDefaultFiles();
