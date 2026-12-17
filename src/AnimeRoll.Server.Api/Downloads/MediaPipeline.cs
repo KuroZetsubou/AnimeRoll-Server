@@ -446,6 +446,63 @@ public sealed partial class MediaPipeline(AppDb db, AniListClient aniList, IOpti
         finally { AudioGate.Release(); }
     }
 
+    private static readonly SemaphoreSlim HlsGate = new(1, 1);
+    /// HLS copies are as big as the episodes: only the last ones watched are kept.
+    private const int HlsKept = 8;
+
+    /// The episode repackaged as HLS (fMP4, no re-encoding), cached in the data folder; returns its folder.
+    /// Video and each audio track are separate renditions: over AirPlay the Apple players read audio minutes
+    /// ahead of the video, and doing both on one progressive MP4 made them drop the audio halfway through.
+    public async Task<string?> EnsureHlsAsync(string mp4, int episodeId, CancellationToken ct)
+    {
+        var root = Path.Combine(_o.DataPath, "hls-cache");
+        Directory.CreateDirectory(root);
+        var target = Path.Combine(root, $"{episodeId}-{File.GetLastWriteTimeUtc(mp4).Ticks}");
+        await HlsGate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(Path.Combine(target, "master.m3u8"))) { Directory.SetLastWriteTimeUtc(target, DateTime.UtcNow); return target; }
+
+            var tmp = target + ".part";
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, recursive: true);
+            Directory.CreateDirectory(tmp);
+
+            var audio = await ProbeAudioAsync(mp4, ct);
+            var codec = await ProbeAsync(mp4, "stream=codec_name", "v:0", ct);
+            var args = new List<string> { "-y", "-v", "error", "-i", mp4, "-map", "0:v:0" };
+            var variants = new List<string>();
+            for (var i = 0; i < audio.Count; i++)
+            {
+                args.AddRange(["-map", $"0:a:{i}"]);
+                var lang = audio[i].Language;
+                var tag = lang is { Length: > 0 } && lang != "und" && lang.All(c => char.IsAsciiLetter(c) || c == '-') ? $",language:{lang}" : "";
+                variants.Add($"a:{i},agroup:audio{tag}{(i == 0 ? ",default:yes" : "")}");
+            }
+            variants.Add(audio.Count > 0 ? "v:0,agroup:audio" : "v:0");
+            args.AddRange(["-c", "copy"]);
+            if (codec?.Trim() == "hevc") args.AddRange(["-tag:v", "hvc1"]);
+            args.AddRange(["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
+                "-hls_flags", "single_file+independent_segments", "-var_stream_map", string.Join(' ', variants),
+                "-master_pl_name", "master.m3u8", "-hls_segment_filename", Path.Combine(tmp, "stream_%v.m4s"), Path.Combine(tmp, "stream_%v.m3u8")]);
+
+            if (!await RunAsync(_o.FfmpegPath, [.. args], ct) || !File.Exists(Path.Combine(tmp, "master.m3u8")))
+            {
+                Directory.Delete(tmp, recursive: true);
+                return null;
+            }
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.Move(tmp, target);
+
+            var stale = new DirectoryInfo(root).GetDirectories()
+                .Where(d => d.FullName != Path.GetFullPath(target))
+                .OrderByDescending(d => d.Name.StartsWith($"{episodeId}-") ? DateTime.MinValue : d.LastWriteTimeUtc)
+                .Where((d, i) => i >= HlsKept - 1 || d.Name.StartsWith($"{episodeId}-"));
+            foreach (var old in stale.ToList()) old.Delete(recursive: true);
+            return target;
+        }
+        finally { HlsGate.Release(); }
+    }
+
     private async Task<double?> ProbeDurationAsync(string file, CancellationToken ct) =>
         double.TryParse(await ProbeAsync(file, "format=duration", null, ct), CultureInfo.InvariantCulture, out var d) ? d : null;
 

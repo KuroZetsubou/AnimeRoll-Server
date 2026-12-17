@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using AnimeRoll.Server.Api.Infrastructure;
 using AnimeRoll.Server.Api.AniList;
 using AnimeRoll.Server.Api.Tracking;
@@ -30,7 +31,7 @@ public sealed record ProgressRequest(double PositionSeconds, double? DurationSec
 
 public sealed record SubtitleInfo(int Index, string? Language, string Label, bool IsDefault, bool IsForced, bool IsSignsOnly, string Url, string? AssUrl = null);
 
-public sealed record StreamInfo(string Url, string DownloadUrl, double? DurationSeconds, double? ResumeAt, List<SubtitleInfo> Subtitles, List<string>? Fonts = null, List<AudioInfo>? AudioTracks = null);
+public sealed record StreamInfo(string Url, string DownloadUrl, double? DurationSeconds, double? ResumeAt, List<SubtitleInfo> Subtitles, List<string>? Fonts = null, List<AudioInfo>? AudioTracks = null, string? HlsUrl = null);
 public sealed record AudioInfo(int Index, string? Language, string Label, string Url);
 
 public static class LibraryEndpoints
@@ -138,7 +139,8 @@ public static class LibraryEndpoints
             return Results.Ok(new StreamInfo(
                 $"{baseUrl}/media/episodes/{id}?t={token}",
                 $"{baseUrl}/media/episodes/{id}?t={token}&download=1",
-                ep.DurationSeconds, p is { Completed: false } ? p.PositionSeconds : null, subs, fonts, audio));
+                ep.DurationSeconds, p is { Completed: false } ? p.PositionSeconds : null, subs, fonts, audio,
+                $"{baseUrl}/media/episodes/{id}/hls/{token}/master.m3u8"));
         });
 
         g.MapPut("/episodes/{id:int}/progress", async (int id, ProgressRequest req, HttpContext ctx, AppDb db, TrackerService trackers,
@@ -292,6 +294,23 @@ public static class LibraryEndpoints
             if (!path.StartsWith(Path.GetFullPath(o.Value.MediaPath)) || !File.Exists(path)) return Results.NotFound();
             return Results.File(path, "video/mp4",
                 fileDownloadName: download is "1" or "true" ? Path.GetFileName(path) : null, enableRangeProcessing: true);
+        }).WithTags("Media");
+
+        // HLS for the Apple players. The token is part of the path, so the relative URLs in the playlists carry it.
+        app.MapGet("/media/episodes/{id:int}/hls/{t}/{name}", async (int id, string t, string name, AppDb db, TokenService tokens,
+            IOptions<AnimeRollOptions> o, MediaPipeline pipeline) =>
+        {
+            if (tokens.ValidateStreamToken(t, id) is null) return Results.Unauthorized();
+            if (!Regex.IsMatch(name, @"^(master\.m3u8|stream_\d{1,2}\.(m3u8|m4s))\z")) return Results.NotFound();
+            var ep = await db.Episodes.FindAsync(id);
+            if (ep is null) return Results.NotFound();
+            var path = Path.GetFullPath(Path.Combine(o.Value.MediaPath, ep.FilePath));
+            if (!path.StartsWith(Path.GetFullPath(o.Value.MediaPath)) || !File.Exists(path)) return Results.NotFound();
+            // Not tied to the request: a player that gives up must not leave the copy half made.
+            var dir = await pipeline.EnsureHlsAsync(path, id, CancellationToken.None);
+            var file = dir is null ? null : Path.GetFullPath(Path.Combine(dir, name));
+            if (file is null || !File.Exists(file)) return Results.NotFound();
+            return Results.File(file, name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4", enableRangeProcessing: true);
         }).WithTags("Media");
 
         // Waits until the remuxed copy exists, so the player can show progress instead of a stalled video.
