@@ -148,6 +148,7 @@ app.MapRepair();
 app.MapSubtitleRefresh();
 app.MapMoveEpisodes();
 app.MapEditEpisode();
+app.MapRenumberEpisodes();
 app.MapEditSeries();
 app.MapEpisodeTitles();
 app.MapPlugins();
